@@ -1,0 +1,12 @@
+# FILE: monitoring/prometheus/prometheus.yml
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: 'atlasride-simulator'
+    static_configs:
+      - targets: ['host.docker.internal:2112']
+
+  - job_name: 'atlasride-api'
+    static_configs:
+      - targets: ['host.docker.internal:2113']

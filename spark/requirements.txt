@@ -1,0 +1,4 @@
+pyspark==3.5.0
+h3==3.7.6
+redis==5.0.0
+cassandra-driver==3.28.0

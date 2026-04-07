@@ -1,0 +1,49 @@
+# Binaries
+/atlasride
+/atlasride.exe
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary
+*.test
+*.out
+
+# Go workspace
+/vendor/
+go.work
+go.work.sum
+
+# Build artifacts
+/dist/
+/bin/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Logs
+*.log
+app.log
+
+# Docker
+.dockerignore
+
+# Load test results
+loadtest/results/*.json
+loadtest/results/*.csv
+
+# Spark build
+spark/target/
+spark/project/target/
+spark/project/project/
+spark/.bsp/
+
+# Coverage
+coverage.out
+coverage.html
