@@ -34,6 +34,7 @@ func main() {
 	mux.HandleFunc("GET /api/v1/surge", surgeHandler.GetSurge)
 	mux.HandleFunc("GET /api/v1/surge/area", surgeHandler.GetSurgeArea)
 	mux.HandleFunc("GET /api/v1/surge/top", surgeHandler.GetTopSurgeCells)
+	mux.HandleFunc("GET /api/v1/stats", surgeHandler.GetStats)
 	mux.HandleFunc("GET /api/v1/health", surgeHandler.Health)
 
 	// BUG-24 fix: expose Prometheus-compatible metrics endpoint

@@ -8,7 +8,7 @@ import (
 	"strconv"
 
 	"github.com/atlasride/api/internal/cache"
-	h3 "github.com/uber/h3-go/v4"
+	h3 "github.com/uber/h3-go/v3"
 )
 
 type SurgeHandler struct {
@@ -131,6 +131,15 @@ func (sh *SurgeHandler) GetSurgeArea(w http.ResponseWriter, r *http.Request) {
 		results = append(results, entry)
 	}
 	writeJSON(w, map[string]interface{}{"cells": results, "count": len(results)})
+}
+
+func (sh *SurgeHandler) GetStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := sh.redis.GetStats(r.Context())
+	if err != nil {
+		writeError(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, stats)
 }
 
 func (sh *SurgeHandler) Health(w http.ResponseWriter, r *http.Request) {

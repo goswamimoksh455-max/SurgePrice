@@ -108,7 +108,7 @@ services:
     mem_limit: 600m
     ports:
       - "6379:6379"
-    command: redis-server --maxmemory 512mb --maxmemory-policy allkeys-lru --requirepass ${REDIS_PASSWORD:-}
+    command: redis-server --maxmemory 512mb --maxmemory-policy allkeys-lru
     volumes:
       - redis-data:/data
     networks:
@@ -124,7 +124,7 @@ services:
       context: ./spark
       dockerfile: Dockerfile
     container_name: atlas-spark-master
-    mem_limit: 768m
+    mem_limit: 1280m
     environment:
       - SPARK_MODE=master
       - SPARK_MASTER_HOST=spark-master
@@ -147,14 +147,14 @@ services:
       context: ./spark
       dockerfile: Dockerfile
     container_name: atlas-spark-worker
-    mem_limit: 1024m
+    mem_limit: 1536m
     depends_on:
       - spark-master
     environment:
       - SPARK_MODE=worker
       - SPARK_MASTER_URL=spark://spark-master:7077
       # Slashed Worker Memory from 2G to 512m
-      - SPARK_WORKER_MEMORY=512m
+      - SPARK_WORKER_MEMORY=1g
       - SPARK_WORKER_CORES=1
       # Restrict Spark Worker Daemon
       - SPARK_DAEMON_MEMORY=512m

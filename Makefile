@@ -31,6 +31,8 @@ api-run: api-build
 spark-submit:
 	docker compose exec spark-master spark-submit \
 		--master spark://spark-master:7077 \
+		--executor-memory 512m \
+		--driver-memory 512m \
 		--packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0 \
 		/opt/spark-app/src/main.py
 

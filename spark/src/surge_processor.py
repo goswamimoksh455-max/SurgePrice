@@ -180,7 +180,7 @@ def run_surge_pipeline():
     supply = (drivers
         .filter(F.col("status") == "available")
         .groupBy(F.window("event_time", "2 minutes", "30 seconds"), "h3_cell_id")
-        .agg(F.countDistinct("driver_id").alias("supply_count"))
+        .agg(F.approx_count_distinct("driver_id").alias("supply_count"))
         .select(F.col("window.start").alias("window_start"),
                 F.col("window.end").alias("window_end"),
                 "h3_cell_id", "supply_count"))
@@ -196,8 +196,12 @@ def run_surge_pipeline():
         .option("checkpointLocation", "/tmp/spark-data/cp/supply")
         .queryName("supply").start())
 
+    # Surge computation: triggered periodically by the rides stream.
+    # compute_surge_batch scans Redis for demand/supply directly — the batch DF
+    # contents don't matter, but we need a stream to trigger the foreachBatch.
+    # Using "append" mode on raw rides (no aggregation needed for trigger-only logic).
     q3 = (rides.writeStream.foreachBatch(compute_surge_batch)
-        .outputMode("update").trigger(processingTime="30 seconds")
+        .outputMode("append").trigger(processingTime="30 seconds")
         .option("checkpointLocation", "/tmp/spark-data/cp/surge")
         .queryName("surge").start())
 
