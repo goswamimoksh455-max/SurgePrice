@@ -3,9 +3,11 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"math"
 	"math/rand"
+	"sync"
 	"time"
 
 	"github.com/atlasride/simulator/internal/config"
@@ -20,6 +22,7 @@ type WeatherEngine struct {
 	producer    *kafka.Producer
 	city        *geo.City
 	currentBase models.WeatherCondition
+	mu          sync.RWMutex // BUG-09 fix: protect currentBase
 }
 
 func NewWeatherEngine(cfg *config.Config, producer *kafka.Producer, city *geo.City) *WeatherEngine {
@@ -56,6 +59,18 @@ func (e *WeatherEngine) transitionLoop(ctx context.Context) {
 	}
 }
 
+func (e *WeatherEngine) getCurrentBase() models.WeatherCondition {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.currentBase
+}
+
+func (e *WeatherEngine) setCurrentBase(c models.WeatherCondition) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.currentBase = c
+}
+
 func (e *WeatherEngine) transitionWeather(ctx context.Context) {
 	type trans struct {
 		cond models.WeatherCondition
@@ -74,9 +89,10 @@ func (e *WeatherEngine) transitionWeather(ctx context.Context) {
 		models.WeatherFreezing:  {{models.WeatherFreezing, 0.35}, {models.WeatherSnow, 0.30}, {models.WeatherCloudy, 0.20}, {models.WeatherClear, 0.15}},
 	}
 
-	possibles := tbl[e.currentBase]
+	current := e.getCurrentBase()
+	possibles := tbl[current]
 	if possibles == nil {
-		e.currentBase = models.WeatherClear
+		e.setCurrentBase(models.WeatherClear)
 		return
 	}
 
@@ -85,9 +101,9 @@ func (e *WeatherEngine) transitionWeather(ctx context.Context) {
 	for _, t := range possibles {
 		cum += t.prob
 		if r <= cum {
-			if t.cond != e.currentBase {
-				log.Printf("🌦️  Weather: %s → %s", e.currentBase, t.cond)
-				e.currentBase = t.cond
+			if t.cond != current {
+				log.Printf("🌦️  Weather: %s → %s", current, t.cond)
+				e.setCurrentBase(t.cond)
 				if t.cond == models.WeatherStorm || t.cond == models.WeatherHeavyRain || t.cond == models.WeatherSnow {
 					e.emitAlert(ctx, t.cond)
 				}
@@ -101,11 +117,11 @@ func (e *WeatherEngine) emitWeatherUpdates(ctx context.Context) {
 	now := models.NowMillis()
 	centerCell := geo.LatLngToH3(e.cfg.CityLat, e.cfg.CityLng, 7)
 	cells := geo.GetH3Neighbors(centerCell, 3)
+	condition := e.getCurrentBase()
 
 	for _, cellR7 := range cells {
 		lat, lng := geo.H3ToLatLng(cellR7)
 		cellR8 := geo.LatLngToH3(lat, lng, 8)
-		condition := e.currentBase
 		severity := models.WeatherSeverityMap[condition]
 		temp, humidity, wind, vis, rain, snow := e.genValues(condition)
 

@@ -13,7 +13,6 @@
 
 # Go workspace
 /vendor/
-go.work
 go.work.sum
 
 # Build artifacts
@@ -34,6 +33,9 @@ app.log
 # Docker
 .dockerignore
 
+# Environment (BUG-34 fix: don't commit .env)
+.env
+
 # Load test results
 loadtest/results/*.json
 loadtest/results/*.csv
@@ -47,3 +49,7 @@ spark/.bsp/
 # Coverage
 coverage.out
 coverage.html
+
+# Node
+ui/node_modules/
+ui/dist/

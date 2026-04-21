@@ -1,41 +1,49 @@
 # FILE: Makefile
-.PHONY: all infra topics sim spark api clean
+.PHONY: infra-up infra-down topics sim-build sim-run api-build api-run spark-submit ui-dev clean
 
+# ─── Infrastructure ───
 infra-up:
-	docker-compose up -d
-	@echo "⏳ Waiting 30s for services..."
-	sleep 30
-	@echo "✅ Infrastructure up"
+	docker compose up -d zookeeper kafka-1 kafka-2 redis spark-master spark-worker prometheus grafana kafka-ui
+	@echo "✅ Infrastructure running"
 
 infra-down:
-	docker-compose down
+	docker compose down -v
+	@echo "🔻 Infrastructure stopped"
 
 topics:
-	bash scripts/create-topics.sh
+	cd scripts && create-topics.bat
 
+# ─── Simulator ───
 sim-build:
-	cd simulator && go build -o bin/simulator ./cmd/simulator/
+	cd simulator && go build -o ../bin/simulator ./cmd/simulator/
 
-sim-run:
-	cd simulator && go run ./cmd/simulator/
+sim-run: sim-build
+	./bin/simulator
 
-sim-race:
-	cd simulator && go run -race ./cmd/simulator/
+# ─── API Server ───
+api-build:
+	cd api && go build -o ../bin/api ./cmd/api/
 
+api-run: api-build
+	./bin/api
+
+# ─── Spark ───
 spark-submit:
-	docker exec atlas-spark-master spark-submit \
+	docker compose exec spark-master spark-submit \
 		--master spark://spark-master:7077 \
 		--packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0 \
 		/opt/spark-app/src/main.py
 
-api-build:
-	cd api && go build -o bin/api ./cmd/api/
+# ─── UI ───
+ui-dev:
+	cd ui && npm install && npm run dev
 
-api-run:
-	cd api && go run ./cmd/api/
+# ─── Go modules ───
+mod-tidy:
+	cd simulator && go mod tidy
+	cd api && go mod tidy
 
-all: infra-up topics
-
+# ─── Clean ───
 clean:
-	docker-compose down -v
-	rm -rf simulator/bin api/bin
+	rm -rf bin/
+	docker compose down -v

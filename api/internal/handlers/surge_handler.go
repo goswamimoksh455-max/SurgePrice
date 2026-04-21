@@ -8,7 +8,7 @@ import (
 	"strconv"
 
 	"github.com/atlasride/api/internal/cache"
-	h3 "github.com/uber/h3-go/v3"
+	h3 "github.com/uber/h3-go/v4"
 )
 
 type SurgeHandler struct {
@@ -57,10 +57,23 @@ func (sh *SurgeHandler) GetSurge(w http.ResponseWriter, r *http.Request) {
 		resp["supply"] = surgeData.Supply
 		resp["ratio"] = surgeData.Ratio
 		resp["updated_at"] = surgeData.UpdatedAt
+
+		// BUG-12 fix: include price estimate using PricingService logic inline
+		baseFare := 2.50
+		resp["price_estimate"] = map[string]interface{}{
+			"base_fare":        baseFare,
+			"surge_multiplier": surgeData.SurgeMultiplier,
+			"estimated_fare":   baseFare * surgeData.SurgeMultiplier,
+		}
 	} else {
 		resp["surge_multiplier"] = 1.0
 		resp["demand"] = 0
 		resp["supply"] = 0
+		resp["price_estimate"] = map[string]interface{}{
+			"base_fare":        2.50,
+			"surge_multiplier": 1.0,
+			"estimated_fare":   2.50,
+		}
 	}
 	writeJSON(w, resp)
 }
@@ -79,8 +92,23 @@ func (sh *SurgeHandler) GetTopSurgeCells(w http.ResponseWriter, r *http.Request)
 }
 
 func (sh *SurgeHandler) GetSurgeArea(w http.ResponseWriter, r *http.Request) {
-	lat, _ := strconv.ParseFloat(r.URL.Query().Get("lat"), 64)
-	lng, _ := strconv.ParseFloat(r.URL.Query().Get("lng"), 64)
+	latStr := r.URL.Query().Get("lat")
+	lngStr := r.URL.Query().Get("lng")
+	if latStr == "" || lngStr == "" {
+		writeError(w, "lat and lng required", http.StatusBadRequest)
+		return
+	}
+	lat, err := strconv.ParseFloat(latStr, 64)
+	if err != nil {
+		writeError(w, "invalid lat", http.StatusBadRequest)
+		return
+	}
+	lng, err := strconv.ParseFloat(lngStr, 64)
+	if err != nil {
+		writeError(w, "invalid lng", http.StatusBadRequest)
+		return
+	}
+
 	kRing := 3
 	if k, err := strconv.Atoi(r.URL.Query().Get("k")); err == nil && k > 0 && k <= 10 {
 		kRing = k

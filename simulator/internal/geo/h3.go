@@ -5,7 +5,7 @@ import (
 	"math"
 	"math/rand"
 
-	"github.com/uber/h3-go/v3"
+	h3 "github.com/uber/h3-go/v3"
 )
 
 func LatLngToH3(lat, lng float64, resolution int) string {

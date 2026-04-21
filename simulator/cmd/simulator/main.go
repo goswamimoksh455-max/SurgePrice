@@ -88,7 +88,11 @@ func main() {
 	sig := <-sigCh
 	log.Printf("\n🛑 Signal: %v — shutting down...", sig)
 	cancel()
+
+	// BUG-07/08 fix: wait for all engines to shut down cleanly
 	driverEngine.Wait()
+	riderEngine.Wait()
+	eventEngine.Wait()
 
 	sent, bytes, _ := producer.Stats()
 	log.Printf("📊 Final: %d msgs, %s", sent, formatBytes(bytes))

@@ -1,12 +1,27 @@
 # FILE: monitoring/prometheus/prometheus.yml
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
 
 scrape_configs:
-  - job_name: 'atlasride-simulator'
+  - job_name: 'simulator'
     static_configs:
+      # BUG-24 fix: use Docker network hostnames when running in Docker,
+      # or host.docker.internal for dev. Adjust per environment.
       - targets: ['host.docker.internal:2112']
+        labels:
+          instance: 'simulator'
 
-  - job_name: 'atlasride-api'
+  - job_name: 'api'
     static_configs:
-      - targets: ['host.docker.internal:2113']
+      - targets: ['host.docker.internal:8085']
+        labels:
+          instance: 'api'
+    # API exposes metrics on /metrics on same port
+    metrics_path: /metrics
+
+  - job_name: 'spark'
+    static_configs:
+      - targets: ['spark-master:8090']
+        labels:
+          instance: 'spark-master'

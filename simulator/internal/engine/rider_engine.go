@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"math/rand"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ type RiderEngine struct {
 	producer     *kafka.Producer
 	city         *geo.City
 	driverEngine *DriverEngine
+	wg           sync.WaitGroup
 }
 
 func NewRiderEngine(cfg *config.Config, producer *kafka.Producer, city *geo.City, de *DriverEngine) *RiderEngine {
@@ -32,21 +34,23 @@ func (e *RiderEngine) Start(ctx context.Context) {
 
 	numWorkers := 50
 	requestCh := make(chan struct{}, numWorkers*2)
-	var workerWg sync.WaitGroup
 
 	for i := 0; i < numWorkers; i++ {
-		workerWg.Add(1)
+		e.wg.Add(1)
 		go func(id int) {
-			defer workerWg.Done()
+			defer e.wg.Done()
 			e.requestWorker(ctx, requestCh, id)
 		}(i)
 	}
 
+	// BUG-06 fix: use sync.Once to prevent double-close of channel
+	e.wg.Add(1)
 	go func() {
+		defer e.wg.Done()
+		defer close(requestCh)
 		for {
 			select {
 			case <-ctx.Done():
-				close(requestCh)
 				return
 			default:
 			}
@@ -61,7 +65,6 @@ func (e *RiderEngine) Start(ctx context.Context) {
 
 			select {
 			case <-ctx.Done():
-				close(requestCh)
 				return
 			case <-time.After(jitter):
 			}
@@ -69,14 +72,23 @@ func (e *RiderEngine) Start(ctx context.Context) {
 			select {
 			case requestCh <- struct{}{}:
 			case <-ctx.Done():
-				close(requestCh)
 				return
 			default:
 			}
 		}
 	}()
 
-	go e.sessionSimulator(ctx)
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		e.sessionSimulator(ctx)
+	}()
+}
+
+// Wait blocks until all rider engine goroutines have exited.
+// BUG-07 fix: exposes WaitGroup so main can cleanly shut down.
+func (e *RiderEngine) Wait() {
+	e.wg.Wait()
 }
 
 func (e *RiderEngine) requestWorker(ctx context.Context, ch <-chan struct{}, workerID int) {
@@ -142,14 +154,32 @@ func (e *RiderEngine) generateRideRequest(ctx context.Context, riderID string) {
 		tripDurationSec = 120
 	}
 
+	// BUG-11 fix: estimate local surge from supply count in the cell
+	supply := e.driverEngine.GetSupplyInCell(h3Cell)
+	dm := geo.GetTimeDemandMultiplier(now)
+	estimatedSurge := estimateLocalSurge(dm, supply)
+
 	driver := e.driverEngine.AssignTrip(pickupLat, pickupLng, tripDurationSec)
 	if driver != nil {
-		go e.scheduleCompletion(ctx, driver, riderID, rideRequest, h3Cell, distance, tripDurationSec)
+		go e.scheduleCompletion(ctx, driver, riderID, rideRequest, h3Cell, distance, tripDurationSec, estimatedSurge)
 	}
 }
 
-func (e *RiderEngine) scheduleCompletion(ctx context.Context, driver *models.Driver, riderID string, req models.RideRequestEvent, h3Cell string, distance float64, dur int64) {
-	scaled := time.Duration(float64(dur)*float64(time.Second)/e.cfg.SimulationSpeed)
+// estimateLocalSurge produces a rough surge multiplier from demand pressure and supply.
+func estimateLocalSurge(demandMultiplier float64, supply int) float64 {
+	if supply <= 0 {
+		return math.Min(5.0, 1.0+demandMultiplier*0.5)
+	}
+	ratio := demandMultiplier / math.Max(float64(supply)*0.1, 0.1)
+	if ratio <= 0.8 {
+		return 1.0
+	}
+	surge := 1.0 + (ratio-0.8)*0.43
+	return math.Max(1.0, math.Min(5.0, math.Round(surge*10)/10))
+}
+
+func (e *RiderEngine) scheduleCompletion(ctx context.Context, driver *models.Driver, riderID string, req models.RideRequestEvent, h3Cell string, distance float64, dur int64, surge float64) {
+	scaled := time.Duration(float64(dur) * float64(time.Second) / e.cfg.SimulationSpeed)
 	if scaled > 10*time.Minute {
 		scaled = 10 * time.Minute
 	}
@@ -160,6 +190,7 @@ func (e *RiderEngine) scheduleCompletion(ctx context.Context, driver *models.Dri
 	case <-ctx.Done():
 		return
 	case <-timer.C:
+		baseFare := 2.50 + distance*1.75
 		comp := models.RideCompletionEvent{
 			EventID:      uuid.New().String(),
 			EventType:    "ride_completion",
@@ -174,9 +205,9 @@ func (e *RiderEngine) scheduleCompletion(ctx context.Context, driver *models.Dri
 			H3CellID:     h3Cell,
 			Duration:     dur,
 			Distance:     distance,
-			BaseFare:     2.50 + distance*1.75,
-			SurgeApplied: 1.0,
-			TotalFare:    2.50 + distance*1.75,
+			BaseFare:     baseFare,
+			SurgeApplied: surge,
+			TotalFare:    baseFare * surge,
 		}
 		e.producer.SendEventAsync(ctx, "ride-completions", h3Cell, comp)
 	}

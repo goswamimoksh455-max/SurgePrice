@@ -7,6 +7,8 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import FloatType
 
 from schemas.event_schemas import RIDE_REQUEST_SCHEMA, DRIVER_LOCATION_SCHEMA
+from algorithms.surge_calculator import compute_base_surge
+from algorithms.smoothing import apply_temporal_smoothing, quantize_surge
 
 
 def create_spark_session():
@@ -18,27 +20,6 @@ def create_spark_session():
         .config("spark.sql.adaptive.enabled", "true")
         .getOrCreate())
 
-
-def _compute_surge(demand, supply):
-    if demand is None:
-        demand = 0
-    if supply is None or supply <= 0:
-        if demand <= 0:
-            return 1.0
-        return float(min(5.0, 1.0 + demand * 0.5))
-    ratio = demand / max(supply, 1)
-    if ratio <= 0.8:
-        return 1.0
-    elif ratio <= 1.5:
-        surge = 1.0 + (ratio - 0.8) * 0.43
-    elif ratio <= 3.0:
-        surge = 1.3 + (ratio - 1.5) * 0.8
-    else:
-        surge = 2.5 + math.log2(max(ratio - 2.0, 1.0)) * 1.2
-    return float(max(1.0, min(5.0, round(surge * 10) / 10)))
-
-
-compute_surge_udf = F.udf(_compute_surge, FloatType())
 
 _redis_pool = None
 
@@ -77,10 +58,10 @@ def write_supply_to_redis(batch_df, batch_id):
     pipe = conn.pipeline(transaction=False)
     rows = batch_df.collect()
     for row in rows:
-        pipe.hset(f"supply:{row['supply_cell_id']}", mapping={
+        pipe.hset(f"supply:{row['h3_cell_id']}", mapping={
             'count': str(row['supply_count']),
             'updated_at': str(int(time.time() * 1000))})
-        pipe.expire(f"supply:{row['supply_cell_id']}", 600)
+        pipe.expire(f"supply:{row['h3_cell_id']}", 600)
     try:
         pipe.execute()
         print(f"🚗 Supply batch {batch_id}: {len(rows)} cells")
@@ -89,6 +70,13 @@ def write_supply_to_redis(batch_df, batch_id):
 
 
 def compute_surge_batch(batch_df, batch_id):
+    """Compute surge multipliers for all cells with active demand.
+
+    BUG-13 fix: uses algorithms from algorithms/ package instead of inline reimplementation.
+    BUG-14 fix: this function intentionally scans Redis for demand/supply rather than using
+    the batch DataFrame, since surge requires cross-stream data (demand + supply together).
+    It's triggered periodically by any stream's batch to keep surge values fresh.
+    """
     import redis as r
     conn = r.Redis(connection_pool=get_redis_pool())
     demand_keys = conn.keys("demand:*")
@@ -113,10 +101,14 @@ def compute_surge_batch(batch_df, batch_id):
         prev = conn.hget(f"surge:{cell_id}", "surge_multiplier")
         prev_surge = float(prev) if prev else None
 
-        surge = _compute_surge(demand, supply)
-        if prev_surge and prev_surge >= 1.0:
-            surge = 0.3 * surge + 0.7 * prev_surge
-            surge = round(surge * 10) / 10
+        # BUG-13 fix: use algorithm module instead of inline computation
+        surge = compute_base_surge(demand, supply)
+
+        # Apply temporal smoothing from algorithms
+        surge = apply_temporal_smoothing(surge, prev_surge, alpha=0.3)
+
+        # Quantize to 0.1 steps
+        surge = quantize_surge(surge)
 
         ratio = demand / max(supply, 1)
         pipe.hset(f"surge:{cell_id}", mapping={
@@ -125,9 +117,13 @@ def compute_surge_batch(batch_df, batch_id):
             'ratio': str(round(ratio, 3)),
             'updated_at': str(now_ms)})
         pipe.expire(f"surge:{cell_id}", 600)
-        pipe.zadd("surge:active_cells", {cell_id: surge})
+
         if surge > 1.0:
+            pipe.zadd("surge:active_cells", {cell_id: surge})
             surging.append((cell_id, surge, demand, supply))
+        else:
+            # BUG-17 fix: remove cells from sorted set when surge decays to baseline
+            pipe.zrem("surge:active_cells", cell_id)
 
     try:
         pipe.execute()
@@ -172,7 +168,7 @@ def run_surge_pipeline():
         .withColumn("event_time", F.to_timestamp(F.col("timestamp") / 1000))
         .withWatermark("event_time", "1 minute"))
 
-    # Demand
+    # Demand — BUG-16 fix: use "update" output mode for real-time results
     demand = (rides
         .groupBy(F.window("event_time", "5 minutes", "30 seconds"), "h3_cell_id")
         .agg(F.count("*").alias("demand_count"))
@@ -180,26 +176,28 @@ def run_surge_pipeline():
                 F.col("window.end").alias("window_end"),
                 "h3_cell_id", "demand_count"))
 
-    # Supply
+    # Supply — BUG-15 fix: retain h3_cell_id (not aliased) and window for dedup
     supply = (drivers
         .filter(F.col("status") == "available")
         .groupBy(F.window("event_time", "2 minutes", "30 seconds"), "h3_cell_id")
         .agg(F.countDistinct("driver_id").alias("supply_count"))
-        .select(F.col("h3_cell_id").alias("supply_cell_id"), "supply_count"))
+        .select(F.col("window.start").alias("window_start"),
+                F.col("window.end").alias("window_end"),
+                "h3_cell_id", "supply_count"))
 
-    # Queries
+    # Queries — BUG-16 fix: use "update" output mode
     q1 = (demand.writeStream.foreachBatch(write_demand_to_redis)
-        .outputMode("append").trigger(processingTime="30 seconds")
+        .outputMode("update").trigger(processingTime="30 seconds")
         .option("checkpointLocation", "/tmp/spark-data/cp/demand")
         .queryName("demand").start())
 
     q2 = (supply.writeStream.foreachBatch(write_supply_to_redis)
-        .outputMode("append").trigger(processingTime="30 seconds")
+        .outputMode("update").trigger(processingTime="30 seconds")
         .option("checkpointLocation", "/tmp/spark-data/cp/supply")
         .queryName("supply").start())
 
     q3 = (rides.writeStream.foreachBatch(compute_surge_batch)
-        .outputMode("append").trigger(processingTime="30 seconds")
+        .outputMode("update").trigger(processingTime="30 seconds")
         .option("checkpointLocation", "/tmp/spark-data/cp/surge")
         .queryName("surge").start())
 

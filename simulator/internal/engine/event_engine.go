@@ -3,7 +3,6 @@ package engine
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"math/rand"
 	"sync"
@@ -33,6 +32,7 @@ type EventEngine struct {
 	producer *kafka.Producer
 	city     *geo.City
 	events   []CityEvent
+	wg       sync.WaitGroup
 }
 
 func NewEventEngine(cfg *config.Config, producer *kafka.Producer, city *geo.City) *EventEngine {
@@ -50,23 +50,28 @@ func NewEventEngine(cfg *config.Config, producer *kafka.Producer, city *geo.City
 
 func (e *EventEngine) Start(ctx context.Context) {
 	log.Printf("🎪 Starting Event Engine with %d events...", len(e.events))
-	var wg sync.WaitGroup
 	startTime := time.Now()
 
 	for _, ev := range e.events {
 		ev := ev
-		wg.Add(1)
+		e.wg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer e.wg.Done()
 			e.runEvent(ctx, startTime, ev)
 		}()
 	}
 
-	wg.Add(1)
+	e.wg.Add(1)
 	go func() {
-		defer wg.Done()
+		defer e.wg.Done()
 		e.randomSpawner(ctx)
 	}()
+}
+
+// Wait blocks until all event engine goroutines exit.
+// BUG-08 fix: exposes WaitGroup for clean shutdown.
+func (e *EventEngine) Wait() {
+	e.wg.Wait()
 }
 
 func (e *EventEngine) runEvent(ctx context.Context, startTime time.Time, event CityEvent) {

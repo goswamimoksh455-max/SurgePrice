@@ -22,9 +22,15 @@ type SurgeData struct {
 	UpdatedAt       int64   `json:"updated_at"`
 }
 
-func NewRedisClient(addr string) *RedisClient {
+// NewRedisClient creates a Redis client. BUG-40 fix: accepts optional password.
+func NewRedisClient(addr, password string) *RedisClient {
 	return &RedisClient{
-		client: redis.NewClient(&redis.Options{Addr: addr, DB: 0, PoolSize: 50}),
+		client: redis.NewClient(&redis.Options{
+			Addr:     addr,
+			Password: password,
+			DB:       0,
+			PoolSize: 50,
+		}),
 	}
 }
 
@@ -55,6 +61,10 @@ func (r *RedisClient) GetTopSurgeCells(ctx context.Context, limit int) ([]SurgeD
 		data, err := r.GetSurge(ctx, cellID)
 		if err == nil && data != nil {
 			surges = append(surges, *data)
+		}
+		// BUG-17 fix: remove stale entries from sorted set if surge key expired
+		if data == nil {
+			r.client.ZRem(ctx, "surge:active_cells", cellID)
 		}
 	}
 	return surges, nil

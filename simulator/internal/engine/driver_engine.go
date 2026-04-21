@@ -128,17 +128,25 @@ func (e *DriverEngine) tickDriver(ctx context.Context, driver *models.Driver) {
 	}
 
 	snap := driver.Snapshot()
+
+	// BUG-18 fix: populate all fields with realistic simulated values
+	vehicleTypes := []string{"sedan", "suv", "compact", "premium"}
 	event := models.DriverLocationEvent{
-		EventID:   uuid.New().String(),
-		EventType: "driver_location",
-		Timestamp: now,
-		DriverID:  driver.ID,
-		Lat:       snap.Lat,
-		Lng:       snap.Lng,
-		H3CellID:  snap.H3Cell,
-		Speed:     snap.Speed,
-		Heading:   snap.Heading,
-		Status:    string(snap.Status),
+		EventID:      uuid.New().String(),
+		EventType:    "driver_location",
+		Timestamp:    now,
+		DriverID:     driver.ID,
+		Lat:          snap.Lat,
+		Lng:          snap.Lng,
+		H3CellID:     snap.H3Cell,
+		Speed:        snap.Speed,
+		Heading:      snap.Heading,
+		Status:       string(snap.Status),
+		VehicleType:  vehicleTypes[rand.Intn(len(vehicleTypes))],
+		FuelPct:      40 + rand.Intn(60),
+		DriverRating: 4.0 + rand.Float64()*1.0,
+		AcceptRate:   0.70 + rand.Float64()*0.30,
+		TripCountDay: rand.Intn(15),
 	}
 
 	_ = e.producer.SendEvent(ctx, e.cfg.DriverLocationTopic, snap.H3Cell, event)
@@ -163,11 +171,15 @@ func (e *DriverEngine) updateCellIndex(driver *models.Driver, oldCell, newCell s
 	e.cellIndex[newCell] = append(e.cellIndex[newCell], driver)
 }
 
+// AssignTrip finds the nearest available driver and atomically assigns a trip.
+// BUG-05 fix: hold write lock for entire search+assign to prevent double-assignment.
 func (e *DriverEngine) AssignTrip(lat, lng float64, durationSec int64) *models.Driver {
 	h3Cell := geo.LatLngToH3(lat, lng, 8)
 	searchCells := geo.GetH3Neighbors(h3Cell, 1)
 
-	e.cellIndexMu.RLock()
+	e.cellIndexMu.Lock()
+	defer e.cellIndexMu.Unlock()
+
 	var bestDriver *models.Driver
 	bestDist := 999999.0
 
@@ -188,7 +200,6 @@ func (e *DriverEngine) AssignTrip(lat, lng float64, durationSec int64) *models.D
 			}
 		}
 	}
-	e.cellIndexMu.RUnlock()
 
 	if bestDriver != nil {
 		bestDriver.SetStatus(models.StatusOnTrip)
@@ -196,6 +207,21 @@ func (e *DriverEngine) AssignTrip(lat, lng float64, durationSec int64) *models.D
 	}
 
 	return bestDriver
+}
+
+// GetSupplyInCell returns the count of available drivers in the given H3 cell.
+// Used for local surge estimation.
+func (e *DriverEngine) GetSupplyInCell(h3Cell string) int {
+	e.cellIndexMu.RLock()
+	defer e.cellIndexMu.RUnlock()
+
+	count := 0
+	for _, d := range e.cellIndex[h3Cell] {
+		if d.GetStatus() == models.StatusAvailable {
+			count++
+		}
+	}
+	return count
 }
 
 func (e *DriverEngine) transitionStatus(ctx context.Context, driver *models.Driver, newStatus models.DriverStatus) {
